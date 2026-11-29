@@ -54,6 +54,53 @@ begin
   if v_orders<>1 or v_items<>1 or v_stock<>8 then raise exception 'idempotent replay duplicated effects'; end if;
 end $$;
 
+-- Reusing the same buyer/request UUID with changed delivery details must still
+-- replay the original order and must not overwrite its original shipping snapshot.
+select set_config('role','authenticated',false);
+insert into qa_checkout_results(attempt,result)
+select 'replay_changed_delivery',
+  public.create_cod_order('Changed Buyer','0999999999','Different address 987654321',
+    'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'::uuid);
+select set_config('role','none',false);
+do $delivery_replay$
+declare
+  v_first uuid;
+  v_replay uuid;
+  v_replay_flag boolean;
+  v_name text;
+  v_phone text;
+  v_address text;
+  v_orders integer;
+  v_items integer;
+  v_stock integer;
+begin
+  select (result->>'order_id')::uuid
+    into v_first from qa_checkout_results where attempt='first';
+  select (result->>'order_id')::uuid, (result->>'idempotent_replay')::boolean
+    into v_replay, v_replay_flag
+    from qa_checkout_results where attempt='replay_changed_delivery';
+  select shipping_note::jsonb->>'name',
+         shipping_note::jsonb->>'phone',
+         shipping_note::jsonb->>'address'
+    into v_name, v_phone, v_address
+    from public.orders where id=v_first;
+  select count(*) into v_orders from public.orders
+    where buyer_id='11111111-1111-4111-8111-111111111111';
+  select count(*) into v_items from public.order_items;
+  select stock into v_stock from public.products
+    where id='44444444-4444-4444-8444-444444444444';
+  if v_first is null or v_replay is distinct from v_first
+     or v_replay_flag is distinct from true
+     or v_name is distinct from 'QA Buyer'
+     or v_phone is distinct from '0912345678'
+     or v_address is distinct from 'QA test address 123456'
+     or v_orders<>1 or v_items<>1 or v_stock<>8 then
+    raise exception 'changed-delivery replay altered or duplicated the original order: order %, replay %, flag %, name %, phone %, address %, orders %, items %, stock %',
+      v_first,v_replay,v_replay_flag,v_name,v_phone,v_address,v_orders,v_items,v_stock;
+  end if;
+end
+$delivery_replay$;
+
 -- Failure paths must roll back completely and preserve the cart and stock.
 select set_config('nexora.test_admin','on',false);
 insert into public.products(id,seller_id,name,description,price,currency,category,status,stock)
