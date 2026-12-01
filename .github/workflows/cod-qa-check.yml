@@ -30,6 +30,8 @@ jobs:
         run: npm run check
       - name: Check COD migration safety invariants
         run: python scripts/check-cod-migration.py
+      - name: Check COD client retry and delivery safety
+        run: python scripts/check-cod-client-safety.py
 
   postgres-integration:
     runs-on: ubuntu-latest
